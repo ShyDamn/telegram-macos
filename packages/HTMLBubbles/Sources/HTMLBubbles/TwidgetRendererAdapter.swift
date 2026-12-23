@@ -186,7 +186,7 @@ extension RemoteWidgetRenderer: TwidgetRendering {
     }
 
     func captureSnapshot() -> (snapshot: AnyObject, bytes: Int)? {
-        return snapshot().flatMap { HTMLTwidgetSnapshot.capture($0) }
+        return snapshot().flatMap { HTMLTwidgetSnapshot.capture(nativeImage: $0) }
     }
 }
 

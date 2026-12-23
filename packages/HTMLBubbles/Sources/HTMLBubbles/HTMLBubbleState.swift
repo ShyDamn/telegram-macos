@@ -975,7 +975,7 @@ public final class HTMLBubbleState {
             bubble.captureSnapshotAsync = { [weak bubble] completion in
                 guard let host = bubble?.host else { return completion(nil) }
                 host.snapshot { image in
-                    completion(image.flatMap { HTMLTwidgetSnapshot.capture($0) })
+                    completion(image.flatMap { HTMLTwidgetSnapshot.capture(nativeImage: $0) })
                 }
             }
         }

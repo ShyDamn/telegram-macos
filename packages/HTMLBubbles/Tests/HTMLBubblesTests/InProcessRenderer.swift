@@ -1,4 +1,5 @@
 import Cocoa
+import PlatformServices
 import WidgetSandbox
 import TwidgetRenderer
 @testable import HTMLBubbles
@@ -26,7 +27,7 @@ extension LiteHTMLWidgetRenderer: TwidgetRendering {
     }
 
     public func captureSnapshot() -> (snapshot: AnyObject, bytes: Int)? {
-        return HTMLTwidgetSnapshot.capture(view)
+        return (view as? PlatformHost).flatMap { HTMLTwidgetSnapshot.capture(host: $0) }
     }
 }
 
