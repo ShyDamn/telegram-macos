@@ -1,0 +1,41 @@
+name: HTML Twidget feed macOS
+
+on:
+  push:
+    branches: [verify/html-twidget-2379]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  macos:
+    runs-on: macos-15-intel
+    timeout-minutes: 25
+    env:
+      DEVELOPER_DIR: /Applications/Xcode_26.2.app/Contents/Developer
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Check the production feed source and its imports
+        run: |
+          feed=packages/HTMLBubbles/Sources/HTMLBubbles/HTMLTwidgetFeed.swift
+          swiftc -frontend -parse "$feed" \
+            packages/HTMLBubbles/Sources/HTMLBubbles/HTMLBubbleState.swift \
+            packages/HTMLBubbles/Sources/HTMLBubbles/TwidgetRendererAdapter.swift \
+            packages/HTMLBubbles/Tests/HTMLBubblesTests/InProcessRenderer.swift
+          if grep -Eq '^[[:space:]]*import[[:space:]]+(AppKit|Cocoa|QuartzCore|CoreGraphics|LoomAppKit)([[:space:];]|$)' "$feed"; then
+            echo 'HTMLTwidgetFeed still imports an Apple UI framework'
+            exit 1
+          fi
+      - name: Use the public Loom submodule at the client pin
+        run: |
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
+          swift --version
+      - name: Run the portable HTML bubble policy tests on macOS
+        env:
+          LOOM_PORTABLE: "1"
+        run: swift test --package-path packages/HTMLBubbles
+      - name: Verify widget snapshots and bounds observation in PlatformMac
+        run: swift test --package-path packages/PlatformMac --filter MacWidgetSnapshotsTests
