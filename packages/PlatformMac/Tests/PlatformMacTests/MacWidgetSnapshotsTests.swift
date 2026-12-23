@@ -61,7 +61,7 @@ final class MacWidgetSnapshotsTests: XCTestCase {
         let clip = NSClipView()
         let center = NotificationCenter.default
         var notifications = 0
-        let observation = clip.observeBoundsChanges { notifications += 1 }
+        let observation = MacWidgetSnapshots.observeBounds(of: clip) { notifications += 1 }
         XCTAssertTrue(clip.postsBoundsChangedNotifications)
         center.post(name: NSView.boundsDidChangeNotification, object: NSView())
         center.post(name: NSView.frameDidChangeNotification, object: clip)

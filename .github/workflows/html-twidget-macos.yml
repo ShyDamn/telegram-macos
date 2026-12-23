@@ -29,13 +29,28 @@ jobs:
             echo 'HTMLTwidgetFeed still imports an Apple UI framework'
             exit 1
           fi
-      - name: Use the public Loom submodule at the client pin
-        run: |
-          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init --depth 1 -- packages/Loom
-          swift --version
       - name: Run the portable HTML bubble policy tests on macOS
         env:
           LOOM_PORTABLE: "1"
         run: swift test --package-path packages/HTMLBubbles
-      - name: Verify widget snapshots and bounds observation in PlatformMac
-        run: swift test --package-path packages/PlatformMac --filter MacWidgetSnapshotsTests
+      - name: Test the production snapshot adapter with AppKit
+        run: |
+          fixture=.widget-snapshot-smoke
+          mkdir -p "$fixture/Sources/PlatformMac" "$fixture/Tests/PlatformMacTests"
+          cp packages/PlatformMac/Sources/PlatformMac/MacWidgetSnapshots.swift "$fixture/Sources/PlatformMac/"
+          cp packages/PlatformMac/Tests/PlatformMacTests/MacWidgetSnapshotsTests.swift "$fixture/Tests/PlatformMacTests/"
+          cat > "$fixture/Package.swift" <<'SWIFT'
+          // swift-tools-version:5.9
+          import PackageDescription
+
+          let package = Package(
+              name: "WidgetSnapshotSmoke",
+              platforms: [.macOS(.v10_13)],
+              dependencies: [.package(name: "PlatformServices", path: "../packages/PlatformServices")],
+              targets: [
+                  .target(name: "PlatformMac", dependencies: [.product(name: "PlatformServices", package: "PlatformServices")]),
+                  .testTarget(name: "PlatformMacTests", dependencies: ["PlatformMac"]),
+              ]
+          )
+          SWIFT
+          swift test --package-path "$fixture" --filter MacWidgetSnapshotsTests

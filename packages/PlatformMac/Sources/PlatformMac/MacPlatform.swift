@@ -176,10 +176,7 @@ extension NSView: @retroactive PlatformHost, MacSnapshotHost {
     }
 
     public func observeBoundsChanges(_ changed: @escaping () -> Void) -> PlatformObservation {
-        postsBoundsChangedNotifications = true
-        let center = NotificationCenter.default
-        let token = center.addObserver(forName: Self.boundsDidChangeNotification, object: self, queue: nil) { _ in changed() }
-        return PlatformBlockObservation { center.removeObserver(token) }
+        MacWidgetSnapshots.observeBounds(of: self, changed)
     }
 }
 
