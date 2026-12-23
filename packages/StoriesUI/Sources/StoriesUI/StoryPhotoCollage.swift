@@ -61,11 +61,10 @@ struct StoryPhotoCollage {
                     "px": .double(picture.minX), "py": .double(picture.minY), "pw": .double(picture.width), "ph": .double(picture.height)]
         }
         let state: [String: Value] = ["tiles": .list(placed), "width": .double(canvas.width), "height": .double(canvas.height)]
-        guard let image = TelegramThemeInk.storyCollage.renderIfPossible(state: state, theme: .light, images: images, size: canvas.size, { $0.renderedImage(scale: 1) }),
-              let data = compressImageToJPEG(image, quality: 0.92) else {
-            return nil
-        }
         let result = StoryDraftFile.temporary("jpg")
-        return (try? data.write(to: result.url, options: .atomic)) != nil ? result : nil
+        guard let image = TelegramThemeInk.storyCollage.renderIfPossible(state: state, theme: .light, images: images, size: canvas.size, { $0.renderedImage(scale: 1) }),
+              let data = compressImageToJPEG(image, quality: 0.92), !data.isEmpty,
+              (try? data.write(to: result.url, options: .atomic)) != nil else { return nil }
+        return result
     }
 }

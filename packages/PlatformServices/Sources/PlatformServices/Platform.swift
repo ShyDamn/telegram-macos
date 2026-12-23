@@ -35,6 +35,9 @@ public protocol PlatformServicing: AnyObject {
     var network: PlatformNetwork { get }
     func paymentPage(_ setup: PlatformPaymentPageSetup) -> PlatformPaymentPage?
     var languageRecognition: PlatformLanguageRecognition { get }
+    var secrets: PlatformSecrets { get }
+    var verifiedSecrets: PlatformVerifiedSecrets { get }
+    var processUsage: PlatformProcessUsage { get }
 }
 
 public extension PlatformServicing {
@@ -46,6 +49,7 @@ public extension PlatformServicing {
     var passkeys: PlatformPasskeys { UnavailablePasskeys() }
     var store: PlatformStore? { nil }
     var network: PlatformNetwork { UnknownNetwork() }
+    var processUsage: PlatformProcessUsage { UnknownProcessUsage() }
     func paymentPage(_ setup: PlatformPaymentPageSetup) -> PlatformPaymentPage? { nil }
     func distanceString(meters: Double) -> String {
         #if canImport(ObjectiveC)
