@@ -43,6 +43,7 @@ public final class MacPlatform: NSObject, PlatformServicing, PlatformServicesPro
     public let network: PlatformNetwork = MacNetwork()
     public var biometricsAvailable: Bool { LAContext().canEvaluatePolicy(.deviceOwnerAuthenticationWithBiometrics, error: nil) }
     public let compositor: PlatformCompositor = MacCompositor()
+    public let widgetSnapshots: PlatformWidgetSnapshots = MacWidgetSnapshots()
 
     public func paymentPage(_ setup: PlatformPaymentPageSetup) -> PlatformPaymentPage? { PaymentWebControl(setup) }
 
@@ -139,6 +140,7 @@ extension NSView: @retroactive PlatformHost, MacSnapshotHost {
     }
 
     public var hostWindow: PlatformWindow? { window }
+    public var isScrollContainer: Bool { self is NSScrollView }
     public func deliver(_ event: PlatformInputEvent) {
         guard let event = event as? NSEvent else { return }
         switch event.type {
@@ -171,6 +173,13 @@ extension NSView: @retroactive PlatformHost, MacSnapshotHost {
         let sources = hosts.map { (Self.frameDidChangeNotification, $0) } + (clip.map { [(Self.boundsDidChangeNotification, $0)] } ?? [])
         let tokens = sources.map { name, host in center.addObserver(forName: name, object: host, queue: .main) { _ in changed() } }
         return PlatformBlockObservation { tokens.forEach(center.removeObserver) }
+    }
+
+    public func observeBoundsChanges(_ changed: @escaping () -> Void) -> PlatformObservation {
+        postsBoundsChangedNotifications = true
+        let center = NotificationCenter.default
+        let token = center.addObserver(forName: Self.boundsDidChangeNotification, object: self, queue: nil) { _ in changed() }
+        return PlatformBlockObservation { center.removeObserver(token) }
     }
 }
 

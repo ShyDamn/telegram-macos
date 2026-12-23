@@ -24,6 +24,7 @@ public protocol PlatformServicing: AnyObject {
     var fonts: PlatformFonts { get }
     var formulaFonts: PlatformFormulaFonts { get }
     var compositor: PlatformCompositor { get }
+    var widgetSnapshots: PlatformWidgetSnapshots { get }
     func jpegData(_ nativeImage: AnyObject, quality: Float) -> Data?
     func pasteboard(named name: String) -> PlatformPasteboard
     func isolatedService(_ helper: IsolatedHelper) -> IsolatedService
@@ -41,6 +42,7 @@ public protocol PlatformServicing: AnyObject {
 }
 
 public extension PlatformServicing {
+    var widgetSnapshots: PlatformWidgetSnapshots { UnavailableWidgetSnapshots.shared }
     func jpegData(_ nativeImage: AnyObject, quality: Float) -> Data? { nil }
     func isolatedService(_ helper: IsolatedHelper) -> IsolatedService { UnavailableIsolatedService() }
     var geocoder: PlatformGeocoder { UnavailableGeocoder() }
@@ -154,6 +156,7 @@ public protocol PlatformHost: AnyObject {
     var hostWindow: PlatformWindow? { get }
     func isWithin(_ ancestor: PlatformHost) -> Bool
     var parentHost: PlatformHost? { get }
+    var isScrollContainer: Bool { get }
     var isHidden: Bool { get set }
     func point(_ point: CGPoint, toHost target: PlatformHost?) -> CGPoint
     func point(_ point: CGPoint, fromHost source: PlatformHost?) -> CGPoint
@@ -163,4 +166,13 @@ public protocol PlatformHost: AnyObject {
     func removeFromSuperview()
     func deliver(_ event: PlatformInputEvent)
     func observeLayout(_ changed: @escaping () -> Void) -> PlatformObservation
+    func observeBoundsChanges(_ changed: @escaping () -> Void) -> PlatformObservation
+}
+
+public extension PlatformHost {
+    var isScrollContainer: Bool { false }
+
+    func observeBoundsChanges(_ changed: @escaping () -> Void) -> PlatformObservation {
+        PlatformBlockObservation {}
+    }
 }
