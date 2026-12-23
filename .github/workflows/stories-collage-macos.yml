@@ -1,0 +1,178 @@
+name: Stories collage JPEG smoke
+
+on:
+  push:
+    branches: [verify/stories-collage-2379]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  collage:
+    runs-on: macos-15
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: 2d51daa078699cc562d5e057cb9edd85d59182c4
+          fetch-depth: 2
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /packages/StoriesUI/Sources/StoriesUI/StoryPhotoCollage.swift
+            /packages/StoriesUI/Sources/StoriesUI/StoryCreationMedia.swift
+            /packages/TelegramUtils/Sources/TelegramUtils/ImageCompression.swift
+            /packages/PlatformMac/Sources/PlatformMac/MacImage.swift
+      - name: Compile and run the collage export with a controlled renderer
+        run: |
+          set -euo pipefail
+          sw_vers
+          swift --version
+          python3 - <<'PY'
+          import os
+          import subprocess
+          from pathlib import Path
+
+          stories = Path("packages/StoriesUI/Sources/StoriesUI")
+          collage = stories / "StoryPhotoCollage.swift"
+          changed = collage.read_text()
+          assert "import ImageIO" not in changed
+          baseline = subprocess.check_output(["git", "show", f"HEAD^:{collage}"], text=True)
+          mac = Path("packages/PlatformMac/Sources/PlatformMac/MacImage.swift").read_text()
+          jpeg = mac[mac.index("public extension MacPlatform {"):mac.index("public extension PlatformImage {")]
+          utils = Path("packages/TelegramUtils/Sources/TelegramUtils/ImageCompression.swift").read_text()
+          compress = utils[utils.index("public func compressImageToJPEG"):]
+          media = (stories / "StoryCreationMedia.swift").read_text()
+          draft = media[media.index("final class StoryDraftFile"):media.index("public struct StoryCreationSubmission")]
+          imports = {"import LoomCore", "import TelegramTheme", "import TelegramUtils"}
+          support = """
+          import AppKit
+          import Foundation
+          import ImageIO
+
+          public typealias LoomPixelImage = CGImage
+          public final class MacPlatform {}
+
+          struct TestPlatform {
+              var canEncode = true
+              private let native = MacPlatform()
+
+              func jpegData(_ image: AnyObject, quality: Float) -> Data? {
+                  canEncode ? native.jpegData(image, quality: quality) : nil
+              }
+          }
+
+          enum Platform {
+              static var current = TestPlatform()
+          }
+
+          indirect enum Value: ExpressibleByDictionaryLiteral {
+              case string(String)
+              case double(Double)
+              case list([Value])
+              case record([String: Value])
+
+              init(dictionaryLiteral elements: (String, Value)...) {
+                  self = .record(Dictionary(uniqueKeysWithValues: elements))
+              }
+          }
+
+          struct StoryCollageTile {
+              let poster: CGImage
+              let framing = StoryCollageFraming()
+              var displaySize: CGSize { CGSize(width: poster.width, height: poster.height) }
+          }
+
+          struct RenderSurface {
+              let size: CGSize
+
+              func renderedImage(scale: CGFloat) -> CGImage? {
+                  let width = Int(size.width * scale)
+                  let height = Int(size.height * scale)
+                  guard let context = CGContext(data: nil, width: width, height: height,
+                                                bitsPerComponent: 8, bytesPerRow: 0,
+                                                space: CGColorSpaceCreateDeviceRGB(),
+                                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+                  else { return nil }
+                  context.setFillColor(red: 0.8, green: 0.2, blue: 0.1, alpha: 1)
+                  context.fill(CGRect(x: 0, y: 0, width: width, height: height))
+                  return context.makeImage()
+              }
+          }
+
+          final class CollageRenderer {
+              enum Theme { case light }
+              var canRender = true
+
+              func renderIfPossible(state: [String: Value], theme: Theme, images: [String: CGImage],
+                                    size: CGSize, _ render: (RenderSurface) -> CGImage?) -> CGImage? {
+                  guard canRender, images.count == 1,
+                        case .list(let tiles)? = state["tiles"], tiles.count == 1
+                  else { return nil }
+                  return render(RenderSurface(size: size))
+              }
+          }
+
+          enum TelegramThemeInk {
+              static let storyCollage = CollageRenderer()
+          }
+          """
+          tests = r"""
+          func check(_ condition: @autoclosure () -> Bool, _ message: String) {
+              guard condition() else {
+                  print("FAIL: \(message)")
+                  exit(1)
+              }
+          }
+
+          let photo = RenderSurface(size: CGSize(width: 32, height: 40)).renderedImage(scale: 1)!
+          let tiles = [StoryCollageTile(poster: photo)]
+          let collage = StoryPhotoCollage(rows: [1])
+          var requestedQuality: [Int32] = []
+          MacPlatform.compressJPEG = { _, quality in
+              requestedQuality.append(quality)
+              return nil
+          }
+
+          if CommandLine.arguments.contains("--baseline") {
+              Platform.current.canEncode = false
+              check(collage.write(tiles) != nil, "baseline should still write directly through ImageIO")
+              check(requestedQuality.isEmpty, "baseline should bypass the platform encoder")
+              print("Baseline reproduced: ImageIO writes even with the platform encoder disabled")
+              exit(0)
+          }
+
+          var output = collage.write(tiles)
+          guard let url = output?.url else {
+              print("FAIL: collage did not write a JPEG")
+              exit(1)
+          }
+          let data = try Data(contentsOf: url)
+          check(url.pathExtension == "jpg", "draft suffix")
+          check(Array(data.prefix(2)) == [0xff, 0xd8], "JPEG signature")
+          let decoded = NSBitmapImageRep(data: data)
+          check(decoded?.pixelsWide == 1080 && decoded?.pixelsHigh == 1920, "1080 x 1920 dimensions")
+          check(requestedQuality == [92], "platform encoder called at quality 0.92")
+          output = nil
+          check(!FileManager.default.fileExists(atPath: url.path), "draft cleans up its file")
+          print("PASS: 1080 x 1920 JPEG, quality 0.92, owned temporary file cleaned up")
+
+          Platform.current.canEncode = false
+          check(collage.write(tiles) == nil, "unavailable encoder must fail")
+          check(requestedQuality == [92], "unavailable encoder does not call the native encoder")
+          Platform.current.canEncode = true
+          TelegramThemeInk.storyCollage.canRender = false
+          check(collage.write(tiles) == nil, "renderer failure must fail before encoding")
+          check(requestedQuality == [92], "renderer failure does not encode")
+          print("PASS: missing encoder and failed rendering return no draft")
+          """
+          for name, source in (("baseline", baseline), ("patched", changed)):
+              source = "\n".join(line for line in source.splitlines() if line not in imports)
+              (Path(os.environ["RUNNER_TEMP"]) / f"{name}.swift").write_text("\n".join(
+                  (support, jpeg, compress, draft, source, tests)))
+          PY
+          swiftc -swift-version 5 "$RUNNER_TEMP/baseline.swift" -o "$RUNNER_TEMP/baseline"
+          "$RUNNER_TEMP/baseline" --baseline
+          swiftc -swift-version 5 "$RUNNER_TEMP/patched.swift" -o "$RUNNER_TEMP/patched"
+          "$RUNNER_TEMP/patched"
