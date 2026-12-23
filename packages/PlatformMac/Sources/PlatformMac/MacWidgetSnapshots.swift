@@ -3,8 +3,15 @@ import PlatformServices
 
 final class MacWidgetSnapshots: PlatformWidgetSnapshots {
     func capture(host: PlatformHost) -> PlatformWidgetSnapshot? {
-        guard let host = host as? MacSnapshotHost, host.hostWindow != nil, let rootLayer = host.layer else { return nil }
-        return capture(layer: rootLayer, backingScale: host.snapshotScale)
+        guard let view = host as? NSView, let window = view.window, let rootLayer = view.layer else { return nil }
+        return capture(layer: rootLayer, backingScale: window.backingScaleFactor)
+    }
+
+    static func observeBounds(of view: NSView, _ changed: @escaping () -> Void) -> PlatformObservation {
+        view.postsBoundsChangedNotifications = true
+        let center = NotificationCenter.default
+        let token = center.addObserver(forName: NSView.boundsDidChangeNotification, object: view, queue: nil) { _ in changed() }
+        return PlatformBlockObservation { center.removeObserver(token) }
     }
 
     func capture(layer: CALayer, backingScale: CGFloat) -> PlatformWidgetSnapshot? {
