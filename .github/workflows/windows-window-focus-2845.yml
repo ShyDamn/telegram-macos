@@ -1,0 +1,92 @@
+name: Windows sample for #2845
+on:
+  push:
+    branches: [verify/windows-window-focus-2845]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: windows-2025
+    timeout-minutes: 160
+    env:
+      SOURCE_REVISION: d447e645003a7c92ed94df8d41a1a0b8228349d8
+      PUBLIC_ENGINE_REVISION: d97259c9d03100d284a1a1fe1da3428795872cfc
+      TELEGRAM_ENGINE: C:\tg2845engine
+      CARGO_BUILD_JOBS: '4'
+      GIT_HTTP_LOW_SPEED_LIMIT: '1'
+      GIT_HTTP_LOW_SPEED_TIME: '120'
+    steps:
+      - name: Prepare Git for Windows paths
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          git config --global url.https://github.com/.insteadOf git@github.com:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Resolve pinned public sources
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $changes = @(git diff --name-only "$env:SOURCE_REVISION" HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Expected production revision is not present' }
+          if ($changes.Count -ne 1 -or $changes[0] -ne '.github/workflows/windows-window-focus-2845.yml') {
+            throw 'The build tree differs from upstream outside the verification workflow'
+          }
+          $dependencies = @('packages/Loom', 'tools/agent-harness', 'submodules/tgcalls', 'submodules/tg_owt',
+            'submodules/libprisma', 'submodules/tlottie', 'submodules/nova', 'submodules/tinyasr',
+            'third-party/twidget', 'third-party/widget-sandbox')
+          git submodule update --init -- $dependencies
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pinned app submodules' }
+          git clone --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the public engine' }
+          git -C submodules/telegram-ios checkout --detach "$env:PUBLIC_ENGINE_REVISION"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check out the pinned public engine' }
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the public engine dependencies' }
+      - name: Install the Windows build tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'swift-6.4.4.exe'
+          $distribution = 'https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe'
+          curl.exe -q --fail --silent --show-error --retry 2 --proto '=https' --location --output $installer -- $distribution
+          if ($LASTEXITCODE -ne 0) { throw 'The official Swift toolchain download failed' }
+          $installation = Start-Process -FilePath $installer -ArgumentList @('/install','/quiet','/norestart','OptionsInstallAssertsToolchain=0','OptionsInstallNoAssertsToolchain=1') -WindowStyle Hidden -Wait -PassThru
+          if ($installation.ExitCode -notin @(0,3010)) { throw "Swift installer exited with $($installation.ExitCode)" }
+          choco install make nasm -y --no-progress
+          if ($LASTEXITCODE -notin @(0,3010)) { throw 'Installing GNU Make and NASM failed' }
+          python -m pip install --disable-pip-version-check meson ninja
+          if ($LASTEXITCODE -ne 0) { throw 'Installing Meson and Ninja failed' }
+          rustup toolchain install 1.96.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Installing Rust failed' }
+          rustup default 1.96.1
+          if ($LASTEXITCODE -ne 0) { throw 'Selecting Rust failed' }
+          $swift = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $pythonScripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          @('C:\Program Files\Git\usr\bin', 'C:\Program Files\Git\cmd', 'C:\Program Files\Git\bin',
+            "$env:ProgramData\chocolatey\bin", 'C:\Program Files\NASM', $pythonScripts,
+            "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin") |
+            Out-File -LiteralPath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Stage the engine
+        run: |
+          $ErrorActionPreference = 'Stop'
+          swift --version
+          if ($LASTEXITCODE -ne 0) { throw 'Swift is unavailable' }
+          Get-Command plutil, cmake, make, meson, ninja, nasm | Select-Object Name, Source
+          python -B tools/engine/stage.py "$env:TELEGRAM_ENGINE"
+          if ($LASTEXITCODE -ne 0) { throw 'Engine staging failed' }
+      - name: Package the offline sample client
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = Join-Path $env:RUNNER_TEMP 'Telegram-window-focus-2845'
+          python -B tools/package-app/package.py "$package" --tree packages/TelegramHost --configuration debug
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Debug package build failed' }
+          if (!(Test-Path -LiteralPath "$package.zip")) { throw 'Windows package ZIP is missing' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Telegram-Windows-sample-2845
+          path: ${{ runner.temp }}/Telegram-window-focus-2845.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
