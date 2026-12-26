@@ -72,18 +72,6 @@ jobs:
             "$env:ProgramData\chocolatey\bin", 'C:\Program Files\NASM', $pythonScripts,
             "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin") |
             Out-File -LiteralPath $env:GITHUB_PATH -Append -Encoding utf8
-      - name: Stage the engine
-        run: |
-          $ErrorActionPreference = 'Stop'
-          swift --version
-          if ($LASTEXITCODE -ne 0) { throw 'Swift is unavailable' }
-          $toolchainProbe = Join-Path $env:RUNNER_TEMP 'swift-windows-probe.swift'
-          'print("Swift Windows toolchain works")' | Set-Content -LiteralPath $toolchainProbe
-          swiftc -typecheck $toolchainProbe
-          if ($LASTEXITCODE -ne 0) { throw 'Swift cannot load the Windows standard library' }
-          Get-Command plutil, cmake, make, meson, ninja, nasm | Select-Object Name, Source
-          python -B tools/engine/stage.py "$env:TELEGRAM_ENGINE"
-          if ($LASTEXITCODE -ne 0) { throw 'Engine staging failed' }
       - name: Isolate Windows shell registration in the verification client
         run: |
           $ErrorActionPreference = 'Stop'
@@ -114,7 +102,7 @@ jobs:
               }()
           '@
           if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The preferences store changed' }
-          [IO.File]::WriteAllText($path, $text.Replace($old, $new))
+          [IO.File]::WriteAllText($path, $text.Replace($old, $new.Replace("`r`n", "`n")))
           $metadata = 'tools/package-app/package.py'
           $path = (Resolve-Path -LiteralPath $metadata).Path
           $text = [IO.File]::ReadAllText($path)
@@ -133,6 +121,38 @@ jobs:
           git -C packages/Loom diff --check -- $relative
           if ($LASTEXITCODE -ne 0) { throw 'The notification guard created an invalid diff' }
           git -C packages/Loom diff -- $relative
+      - name: Restore generated engine sources
+        id: engine-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            C:/tg2845engine/cache/generated
+            C:/tg2845engine/cache/generated.stamp
+            C:/tg2845engine/cache/api
+            C:/tg2845engine/cache/api.stamp
+          key: window-qa-engine-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SOURCE_REVISION }}-${{ env.PUBLIC_ENGINE_REVISION }}
+      - name: Stage the engine
+        run: |
+          $ErrorActionPreference = 'Stop'
+          swift --version
+          if ($LASTEXITCODE -ne 0) { throw 'Swift is unavailable' }
+          $toolchainProbe = Join-Path $env:RUNNER_TEMP 'swift-windows-probe.swift'
+          'print("Swift Windows toolchain works")' | Set-Content -LiteralPath $toolchainProbe
+          swiftc -typecheck $toolchainProbe
+          if ($LASTEXITCODE -ne 0) { throw 'Swift cannot load the Windows standard library' }
+          Get-Command plutil, cmake, make, meson, ninja, nasm | Select-Object Name, Source
+          python -B tools/engine/stage.py "$env:TELEGRAM_ENGINE"
+          if ($LASTEXITCODE -ne 0) { throw 'Engine staging failed' }
+      - name: Keep generated engine sources for retries
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            C:/tg2845engine/cache/generated
+            C:/tg2845engine/cache/generated.stamp
+            C:/tg2845engine/cache/api
+            C:/tg2845engine/cache/api.stamp
+          key: ${{ steps.engine-cache.outputs.cache-primary-key }}
       - name: Package the offline sample client
         run: |
           $ErrorActionPreference = 'Stop'
