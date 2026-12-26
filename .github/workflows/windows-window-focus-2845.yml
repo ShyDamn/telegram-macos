@@ -76,19 +76,55 @@ jobs:
           Get-Command plutil, cmake, make, meson, ninja, nasm | Select-Object Name, Source
           python -B tools/engine/stage.py "$env:TELEGRAM_ENGINE"
           if ($LASTEXITCODE -ne 0) { throw 'Engine staging failed' }
-      - name: Keep sample launch out of the user's URL registrations
+      - name: Isolate Windows shell registration in the verification client
         run: |
           $ErrorActionPreference = 'Stop'
           $source = 'packages/TelegramHost/Sources/TelegramDesktop/main.swift'
           $path = (Resolve-Path -LiteralPath $source).Path
-          $old = '    Platform.current.workspace.becomeDefaultApplication(toOpenURLsWithScheme: "tg")'
           $text = [IO.File]::ReadAllText($path)
-          if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The expected registration call changed' }
-          $new = "    if sample == nil {`n    $old`n    }"
+          $calls = @('    Platform.current.workspace.becomeDefaultApplication(toOpenURLsWithScheme: "tg")',
+            '    registerLinks()', '    start.whenSharing { registerShare(in: folder) }')
+          foreach ($old in $calls) {
+            if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw "The registration call changed: $old" }
+            $text = $text.Replace($old, "    if sample == nil {`n    $old`n    }")
+          }
+          $old = 'HostIdentity(id: StartIdentity.id, name: StartIdentity.name, program: Bundle.main.executablePath ?? CommandLine.arguments[0], earlierID: StartIdentity.earlierID,'
+          $new = 'HostIdentity(id: StartIdentity.id + ".qa2845", name: StartIdentity.name, program: Bundle.main.executablePath ?? CommandLine.arguments[0], earlierID: nil,'
+          if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The host identity changed' }
+          $text = $text.Replace($old, $new)
+          [IO.File]::WriteAllText($path, $text)
+          $defaults = 'packages/PlatformServices/Sources/PlatformServices/SavedDefaults.swift'
+          $path = (Resolve-Path -LiteralPath $defaults).Path
+          $text = [IO.File]::ReadAllText($path)
+          $old = '    static let settings: UserDefaults = SavedDefaults()'
+          $new = @'
+              static let settings: UserDefaults = {
+                  guard let settings = SavedDefaults(suiteName: "org.telegram.desktop.qa2845") else {
+                      preconditionFailure("Cannot open the isolated window-test preferences")
+                  }
+                  return settings
+              }()
+          '@
+          if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The preferences store changed' }
           [IO.File]::WriteAllText($path, $text.Replace($old, $new))
-          git diff --check -- $source
-          if ($LASTEXITCODE -ne 0) { throw 'The sample-only guard created an invalid diff' }
-          git diff -- $source
+          $metadata = 'tools/package-app/package.py'
+          $path = (Resolve-Path -LiteralPath $metadata).Path
+          $text = [IO.File]::ReadAllText($path)
+          $old = '        "CFBundleShortVersionString": only(versions, "MARKETING_VERSION for the Telegram target", project),'
+          if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The bundle metadata changed' }
+          [IO.File]::WriteAllText($path, $text.Replace($old, ('        "CFBundleIdentifier": "org.telegram.desktop.qa2845",' + "`n" + $old)))
+          git diff --check -- $source $defaults $metadata
+          if ($LASTEXITCODE -ne 0) { throw 'The sample isolation created an invalid diff' }
+          git diff -- $source $defaults $metadata
+          $relative = 'Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift'
+          $path = (Resolve-Path -LiteralPath (Join-Path 'packages/Loom' $relative)).Path
+          $text = [IO.File]::ReadAllText($path)
+          $old = '        let notifications = HostToastBus.connect(app: app, name: name, icon: icon).map { WindowsNotificationCenter(bus: $0, deliver: onMain) }'
+          if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The Windows toast registration call changed' }
+          [IO.File]::WriteAllText($path, $text.Replace($old, '        let notifications: WindowsNotificationCenter? = nil'))
+          git -C packages/Loom diff --check -- $relative
+          if ($LASTEXITCODE -ne 0) { throw 'The notification guard created an invalid diff' }
+          git -C packages/Loom diff -- $relative
       - name: Package the offline sample client
         run: |
           $ErrorActionPreference = 'Stop'
