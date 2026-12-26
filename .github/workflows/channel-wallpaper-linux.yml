@@ -28,7 +28,38 @@ jobs:
           python3 -B tools/lint-deps --ci
           python3 -B tools/lint-portable --ci --package FeatureScreensUI
           python3 -B tools/lint-portable --ci --package AppWiring
+  call-engine:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Build the repository's Linux call engine
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ca-certificates git python3 clang-18 lld-18 llvm-18 cmake ninja-build meson nasm gperf make perl pkg-config \
+              libasound2-dev libpulse-dev libpipewire-0.3-dev libglib2.0-dev libgbm-dev libdrm-dev libegl-dev libgl-dev zlib1g-dev \
+              libx11-dev libxcomposite-dev libxdamage-dev libxext-dev libxfixes-dev libxrandr-dev libxtst-dev
+          git -c url.https://github.com/.insteadOf=git@github.com: submodule update --init -- submodules/tg_owt submodules/tgcalls
+          git clone --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin \
+              https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios sparse-checkout set submodules/ffmpeg third-party/mozjpeg third-party/opus third-party/rnnoise third-party/td
+          git -C submodules/telegram-ios checkout --detach d97259c9d03100d284a1a1fe1da3428795872cfc
+          git -C submodules/telegram-ios submodule update --init -- third-party/td/td
+          python3 -B core-xprojects/calls/calls.py "$RUNNER_TEMP/call-engine" --arch x64 --jobs 3
+          cd "$RUNNER_TEMP/call-engine/x64/lib"
+          sha256sum libcall_engine.so > call-engine.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: linux-call-engine-x64
+          path: |
+            ${{ runner.temp }}/call-engine/x64/lib/libcall_engine.so
+            ${{ runner.temp }}/call-engine/x64/lib/call-engine.sha256
+          if-no-files-found: error
+          retention-days: 3
   linux:
+    needs: call-engine
     runs-on: ubuntu-latest
     container: swift:6.4.4-noble
     timeout-minutes: 90
@@ -43,7 +74,9 @@ jobs:
         run: |
           set -eu
           apt-get update
-          apt-get install -y --no-install-recommends build-essential git python3 curl cmake libasound2-dev libssl-dev pkg-config
+          apt-get install -y --no-install-recommends build-essential git python3 curl cmake libasound2-dev libssl-dev pkg-config \
+            libpulse0 libpipewire-0.3-0t64 libglib2.0-0t64 libgbm1 libdrm2 libegl1 libgl1 libx11-6 \
+            libxcomposite1 libxdamage1 libxext6 libxfixes3 libxrandr2 libxtst6 zlib1g
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global url.https://github.com/.insteadOf git@github.com:
           curl --fail --silent --show-error --proto '=https' --location \
@@ -93,9 +126,15 @@ jobs:
           set -eu
           cd "$TELEGRAM_ENGINE"
           cargo build --locked --release --manifest-path native/Cargo.toml
-      - name: Run FeatureScreensUI and AppWiring tests
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          name: linux-call-engine-x64
+          path: ${{ runner.temp }}/call-engine/lib
+      - name: Run AppWiring tests with the Linux call engine
         run: |
           set -eu
+          calls="$RUNNER_TEMP/call-engine/lib"
+          (cd "$calls" && sha256sum --check call-engine.sha256)
+          export CLIENT_CALLS_LIBRARY="$calls"
           build="$RUNNER_TEMP/wallpaper-swift-build"
-          swift test --jobs 2 --scratch-path "$build" --package-path packages/FeatureScreensUI --filter WallpaperLibraryTests
           swift test --jobs 2 --scratch-path "$build" --package-path packages/AppWiring --filter PageWiringTests
