@@ -1,4 +1,4 @@
-name: Windows sample for #2845
+name: 'Windows sample for #2845'
 on:
   push:
     branches: [verify/windows-window-focus-2845]
@@ -76,6 +76,19 @@ jobs:
           Get-Command plutil, cmake, make, meson, ninja, nasm | Select-Object Name, Source
           python -B tools/engine/stage.py "$env:TELEGRAM_ENGINE"
           if ($LASTEXITCODE -ne 0) { throw 'Engine staging failed' }
+      - name: Keep sample launch out of the user's URL registrations
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = 'packages/TelegramHost/Sources/TelegramDesktop/main.swift'
+          $path = (Resolve-Path -LiteralPath $source).Path
+          $old = '    Platform.current.workspace.becomeDefaultApplication(toOpenURLsWithScheme: "tg")'
+          $text = [IO.File]::ReadAllText($path)
+          if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The expected registration call changed' }
+          $new = "    if sample == nil {`n    $old`n    }"
+          [IO.File]::WriteAllText($path, $text.Replace($old, $new))
+          git diff --check -- $source
+          if ($LASTEXITCODE -ne 0) { throw 'The sample-only guard created an invalid diff' }
+          git diff -- $source
       - name: Package the offline sample client
         run: |
           $ErrorActionPreference = 'Stop'
