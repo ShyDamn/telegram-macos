@@ -1,0 +1,66 @@
+name: Windows app window state probe
+on:
+  push:
+    branches: [verify/2845-swift]
+permissions:
+  contents: read
+jobs:
+  probe:
+    runs-on: windows-2022
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: |
+            .github/qa2845
+            packages/PlatformServices
+            packages/BoundedInflate
+            packages/SharedCore/Sources/LoomSignalBridge/Portable
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: TelegramMessenger/Loom
+          ref: 83b4eb2e4452aebb6d22d0c10c5a703e28bef7ca
+          path: upstream-loom
+          persist-credentials: false
+          sparse-checkout: |
+            Sources/LoomNavigation/Portable
+            Sources/LoomUI/Portable
+            Devkit/desktop/Sources/LoomDesktop
+      - name: Generate the isolated test from the pinned app and Loom
+        run: python -B .github/qa2845/generate.py . upstream-loom C:/wp2845
+      - name: Install the Windows build tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'swift-6.4.4.exe'
+          $distribution = 'https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe'
+          curl.exe -q --fail --silent --show-error --retry 2 --proto '=https' --location --output $installer -- $distribution
+          if ($LASTEXITCODE -ne 0) { throw 'The official Swift toolchain download failed' }
+          if ((Get-AuthenticodeSignature -LiteralPath $installer).Status -ne 'Valid') { throw 'The Swift installer signature is invalid' }
+          $installation = Start-Process -FilePath $installer -ArgumentList @('/install','/quiet','/norestart','OptionsInstallAssertsToolchain=0','OptionsInstallNoAssertsToolchain=1') -WindowStyle Hidden -Wait -PassThru
+          if ($installation.ExitCode -notin @(0,3010)) { throw "Swift installer exited with $($installation.ExitCode)" }
+          $swift = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $swiftSdk = Join-Path $swift 'Platforms\6.4.4\Windows.platform\Developer\SDKs\Windows.sdk'
+          if (!(Test-Path -LiteralPath $swiftSdk -PathType Container)) { throw 'The Swift Windows SDK is missing' }
+          "SDKROOT=$swiftSdk" | Out-File -LiteralPath $env:GITHUB_ENV -Append -Encoding utf8
+          @("$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin") |
+            Out-File -LiteralPath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Build and run the four scenarios
+        run: |
+          swift --version
+          swift build --package-path C:/wp2845 -c debug --product WindowProbe
+          if ($LASTEXITCODE -ne 0) { throw 'Probe build failed' }
+          $bin = swift build --package-path C:/wp2845 -c debug --show-bin-path
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot locate the build' }
+          Copy-Item -LiteralPath (Join-Path $bin 'WindowProbe.exe') -Destination C:/wp2845/WindowProbe.exe
+          & C:/wp2845/WindowProbe.exe | Tee-Object -FilePath C:/wp2845/server.txt
+          if ($LASTEXITCODE -ne 0) { throw 'Control scenario failed' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: WindowProbe-2845
+          path: |
+            C:/wp2845/WindowProbe.exe
+            C:/wp2845/server.txt
+            C:/wp2845/Sources/WindowProbe/main.swift
+          if-no-files-found: error
+          retention-days: 3
