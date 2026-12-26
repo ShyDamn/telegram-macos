@@ -1,0 +1,101 @@
+name: Channel wallpaper checks
+on:
+  push:
+    branches: [verify/channel-wallpaper-linux]
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Parse changed Swift and run repository lints
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends git python3
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness
+          swiftc -parse packages/AppWiring/Sources/AppWiring/PageWiring.swift \
+            packages/FeatureScreensUI/Sources/FeatureScreensUI/WallpaperUI/WallpaperHooks.swift \
+            packages/FeatureScreensUI/Sources/FeatureScreensUI/WallpaperUI/WallpaperScreenHost.swift
+          python3 -B tools/lint-swift-size --ci
+          python3 -B tools/lint-deps --ci
+          python3 -B tools/lint-portable --ci --package FeatureScreensUI
+          python3 -B tools/lint-portable --ci --package AppWiring
+  linux:
+    runs-on: ubuntu-latest
+    container: swift:6.4.4-noble
+    timeout-minutes: 90
+    env:
+      LOOM_PORTABLE: '1'
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - name: Install Linux build dependencies
+        run: |
+          set -eu
+          apt-get update
+          apt-get install -y --no-install-recommends git python3 curl cmake libasound2-dev libssl-dev pkg-config
+          git config --global --add safe.directory "$GITHUB_WORKSPACE"
+          git config --global url.https://github.com/.insteadOf git@github.com:
+          curl --fail --silent --show-error --proto '=https' --location \
+            https://static.rust-lang.org/rustup/dist/x86_64-unknown-linux-gnu/rustup-init -o "$RUNNER_TEMP/rustup-init"
+          chmod +x "$RUNNER_TEMP/rustup-init"
+          "$RUNNER_TEMP/rustup-init" -y --profile minimal --default-toolchain 1.96.1 --no-modify-path
+          printf '%s\n' "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Check out the public engine and package dependencies
+        run: |
+          set -eu
+          git submodule update --init --depth 1 -- packages/Loom tools/agent-harness submodules/tgcalls third-party/widget-sandbox third-party/twidget
+          git clone --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin \
+            https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          git -C submodules/telegram-ios checkout --detach d97259c9d03100d284a1a1fe1da3428795872cfc
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine
+      - name: Stage the public engine
+        run: |
+          set -eu
+          engine="$RUNNER_TEMP/telegram-engine"
+          if ! python3 -B tools/engine/stage.py "$engine"; then
+            printf '%s\n' 'Retry with the two public-mirror compatibility omissions documented in upstream PR #4244.'
+            python3 -B - <<'PY'
+          from pathlib import Path
+          import re
+
+          patch = Path('tools/engine/Patches/engine.patch')
+          sections = re.split(rb'(?m)^(?=--- a/[^\n]*\n\+\+\+ b/)', patch.read_bytes())
+          names = {b'AccountManagerImpl.swift', b'NetworkUsage.swift'}
+          omitted = set()
+          kept = []
+          for section in sections:
+              header = section.split(b'\n', 1)[0]
+              name = header.rsplit(b'/', 1)[-1]
+              if header.startswith(b'--- a/') and name in names:
+                  omitted.add(name)
+              else:
+                  kept.append(section)
+          if omitted != names:
+              raise SystemExit('Engine patch shape differs from the documented public-mirror setup')
+          patch.write_bytes(b''.join(kept))
+          PY
+            python3 -B tools/engine/stage.py "$engine"
+          fi
+          printf '%s\n' "TELEGRAM_ENGINE=$engine" >> "$GITHUB_ENV"
+      - name: Build native test prerequisites
+        run: |
+          set -eu
+          cd "$TELEGRAM_ENGINE"
+          cargo build --locked --release --manifest-path native/Cargo.toml
+      - name: Run FeatureScreensUI and AppWiring tests
+        run: |
+          set -eu
+          build="$RUNNER_TEMP/wallpaper-swift-build"
+          swift test --jobs 2 --scratch-path "$build" --package-path packages/FeatureScreensUI --filter WallpaperLibraryTests
+          swift test --jobs 2 --scratch-path "$build" --package-path packages/AppWiring --filter PageWiringTests
