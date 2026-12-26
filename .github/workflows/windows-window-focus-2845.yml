@@ -1,0 +1,204 @@
+name: 'Windows sample for #2845'
+on:
+  push:
+    branches: [verify/windows-window-focus-2845-current]
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sample:
+    runs-on: windows-2022
+    timeout-minutes: 160
+    env:
+      SOURCE_REVISION: 8c6abfb3a2020249a7f1e9435b679ee58bfb849e
+      PUBLIC_ENGINE_REVISION: d97259c9d03100d284a1a1fe1da3428795872cfc
+      SAMPLE_SOURCE: C:\tg2845
+      TELEGRAM_ENGINE: C:\tg2845engine
+      CARGO_BUILD_JOBS: '4'
+      GIT_HTTP_LOW_SPEED_LIMIT: '1'
+      GIT_HTTP_LOW_SPEED_TIME: '120'
+    steps:
+      - name: Prepare Git for Windows paths
+        run: |
+          git config --global core.longpaths true
+          git config --global core.autocrlf false
+          git config --global url.https://github.com/.insteadOf git@github.com:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 8
+          persist-credentials: false
+      - name: Resolve pinned public sources
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $changes = @(git diff --name-only "$env:SOURCE_REVISION" HEAD)
+          if ($LASTEXITCODE -ne 0) { throw 'Expected production revision is not present' }
+          if ($changes.Count -ne 1 -or $changes[0] -ne '.github/workflows/windows-window-focus-2845.yml') {
+            throw 'The build tree differs from upstream outside the verification workflow'
+          }
+          git worktree add --detach "$env:SAMPLE_SOURCE" HEAD
+          if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare the short Windows source path' }
+          Set-Location -LiteralPath $env:SAMPLE_SOURCE
+          $dependencies = @('packages/Loom', 'tools/agent-harness', 'submodules/tgcalls', 'submodules/tg_owt',
+            'submodules/libprisma', 'submodules/tlottie', 'submodules/nova', 'submodules/tinyasr',
+            'third-party/twidget', 'third-party/widget-sandbox')
+          git submodule update --init -- $dependencies
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the pinned app submodules' }
+          git clone --filter=blob:none --no-checkout --single-branch --branch loom-macos-pin https://github.com/TelegramMessenger/Telegram-iOS.git submodules/telegram-ios
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the public engine' }
+          git -C submodules/telegram-ios checkout --detach "$env:PUBLIC_ENGINE_REVISION"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not check out the pinned public engine' }
+          git -C submodules/telegram-ios submodule update --init -- third-party/mtproto-engine third-party/td/td
+          if ($LASTEXITCODE -ne 0) { throw 'Could not fetch the public engine dependencies' }
+      - name: Install the Windows build tools
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'swift-6.4.4.exe'
+          $distribution = 'https://download.swift.org/swift-6.4.4-release/windows10/swift-6.4.4-RELEASE/swift-6.4.4-RELEASE-windows10.exe'
+          curl.exe -q --fail --silent --show-error --retry 2 --proto '=https' --location --output $installer -- $distribution
+          if ($LASTEXITCODE -ne 0) { throw 'The official Swift toolchain download failed' }
+          if ((Get-AuthenticodeSignature -LiteralPath $installer).Status -ne 'Valid') { throw 'The Swift installer signature is invalid' }
+          $installation = Start-Process -FilePath $installer -ArgumentList @('/install','/quiet','/norestart','OptionsInstallAssertsToolchain=0','OptionsInstallNoAssertsToolchain=1') -WindowStyle Hidden -Wait -PassThru
+          if ($installation.ExitCode -notin @(0,3010)) { throw "Swift installer exited with $($installation.ExitCode)" }
+          choco install make nasm -y --no-progress
+          if ($LASTEXITCODE -notin @(0,3010)) { throw 'Installing GNU Make and NASM failed' }
+          python -m pip install --disable-pip-version-check meson ninja
+          if ($LASTEXITCODE -ne 0) { throw 'Installing Meson and Ninja failed' }
+          rustup toolchain install 1.96.1 --profile minimal
+          if ($LASTEXITCODE -ne 0) { throw 'Installing Rust failed' }
+          rustup default 1.96.1
+          if ($LASTEXITCODE -ne 0) { throw 'Selecting Rust failed' }
+          $swift = Join-Path $env:LOCALAPPDATA 'Programs\Swift'
+          $swiftSdk = Join-Path $swift 'Platforms\6.4.4\Windows.platform\Developer\SDKs\Windows.sdk'
+          if (!(Test-Path -LiteralPath $swiftSdk -PathType Container)) { throw 'The Swift Windows SDK is missing' }
+          "SDKROOT=$swiftSdk" | Out-File -LiteralPath $env:GITHUB_ENV -Append -Encoding utf8
+          $pythonScripts = python -c "import sysconfig; print(sysconfig.get_path('scripts'))"
+          @('C:\Program Files\Git\usr\bin', 'C:\Program Files\Git\cmd', 'C:\Program Files\Git\bin',
+            "$env:ProgramData\chocolatey\bin", 'C:\Program Files\NASM', $pythonScripts,
+            "$swift\Runtimes\6.4.4\usr\bin", "$swift\Toolchains\6.4.4+NoAsserts\usr\bin") |
+            Out-File -LiteralPath $env:GITHUB_PATH -Append -Encoding utf8
+      - name: Isolate Windows shell registration in the verification client
+        working-directory: ${{ env.SAMPLE_SOURCE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = 'packages/TelegramHost/Sources/TelegramDesktop/main.swift'
+          $path = (Resolve-Path -LiteralPath $source).Path
+          $text = [IO.File]::ReadAllText($path)
+          $calls = @('    Platform.current.workspace.becomeDefaultApplication(toOpenURLsWithScheme: "tg")',
+            '    registerLinks()', '    start.whenSharing { registerShare(in: folder) }')
+          foreach ($old in $calls) {
+            if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw "The registration call changed: $old" }
+            $text = $text.Replace($old, "    if sample == nil {`n    $old`n    }")
+          }
+          $old = 'HostIdentity(id: StartIdentity.id, name: StartIdentity.name, program: Bundle.main.executablePath ?? CommandLine.arguments[0], earlierID: StartIdentity.earlierID,'
+          $new = 'HostIdentity(id: StartIdentity.id + ".qa2845", name: StartIdentity.name, program: Bundle.main.executablePath ?? CommandLine.arguments[0], earlierID: nil,'
+          if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The host identity changed' }
+          $text = $text.Replace($old, $new)
+          [IO.File]::WriteAllText($path, $text)
+          $defaults = 'packages/PlatformServices/Sources/PlatformServices/SavedDefaults.swift'
+          $path = (Resolve-Path -LiteralPath $defaults).Path
+          $text = [IO.File]::ReadAllText($path)
+          $old = '    static let settings: UserDefaults = SavedDefaults()'
+          $new = @'
+              static let settings: UserDefaults = {
+                  guard let settings = SavedDefaults(suiteName: "org.telegram.desktop.qa2845") else {
+                      preconditionFailure("Cannot open the isolated window-test preferences")
+                  }
+                  return settings
+              }()
+          '@
+          if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The preferences store changed' }
+          [IO.File]::WriteAllText($path, $text.Replace($old, $new.Replace("`r`n", "`n")))
+          $metadata = 'tools/package-app/package.py'
+          $path = (Resolve-Path -LiteralPath $metadata).Path
+          $text = [IO.File]::ReadAllText($path)
+          $old = '        "CFBundleShortVersionString": only(versions, "MARKETING_VERSION for the Telegram target", project),'
+          if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The bundle metadata changed' }
+          [IO.File]::WriteAllText($path, $text.Replace($old, ('        "CFBundleIdentifier": "org.telegram.desktop.qa2845",' + "`n" + $old)))
+          git diff --check -- $source $defaults $metadata
+          if ($LASTEXITCODE -ne 0) { throw 'The sample isolation created an invalid diff' }
+          git diff -- $source $defaults $metadata
+          $relative = 'Devkit/desktop/Sources/WindowsClipboard/WindowsPlatform.swift'
+          $path = (Resolve-Path -LiteralPath (Join-Path 'packages/Loom' $relative)).Path
+          $text = [IO.File]::ReadAllText($path)
+          $old = '        let notifications = HostToastBus.connect(app: app, name: name, icon: icon).map { WindowsNotificationCenter(bus: $0, deliver: onMain) }'
+          if ([regex]::Matches($text, [regex]::Escape($old)).Count -ne 1) { throw 'The Windows toast registration call changed' }
+          [IO.File]::WriteAllText($path, $text.Replace($old, '        let notifications: WindowsNotificationCenter? = nil'))
+          git -C packages/Loom diff --check -- $relative
+          if ($LASTEXITCODE -ne 0) { throw 'The notification guard created an invalid diff' }
+          git -C packages/Loom diff -- $relative
+      - name: Restore generated engine sources
+        id: engine-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            C:/tg2845engine/cache/generated
+            C:/tg2845engine/cache/generated.stamp
+            C:/tg2845engine/cache/api
+            C:/tg2845engine/cache/api.stamp
+          key: window-qa-engine-v1-${{ runner.os }}-${{ runner.arch }}-${{ env.SOURCE_REVISION }}-${{ env.PUBLIC_ENGINE_REVISION }}
+      - name: Stage the engine
+        working-directory: ${{ env.SAMPLE_SOURCE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          swift --version
+          if ($LASTEXITCODE -ne 0) { throw 'Swift is unavailable' }
+          $toolchainProbe = Join-Path $env:RUNNER_TEMP 'swift-windows-probe.swift'
+          'print("Swift Windows toolchain works")' | Set-Content -LiteralPath $toolchainProbe
+          swiftc -typecheck $toolchainProbe
+          if ($LASTEXITCODE -ne 0) { throw 'Swift cannot load the Windows standard library' }
+          Get-Command plutil, cmake, make, meson, ninja, nasm | Select-Object Name, Source
+          python -B tools/engine/stage.py "$env:TELEGRAM_ENGINE"
+          if ($LASTEXITCODE -ne 0) { throw 'Engine staging failed' }
+      - name: Keep generated engine sources for retries
+        if: steps.engine-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: |
+            C:/tg2845engine/cache/generated
+            C:/tg2845engine/cache/generated.stamp
+            C:/tg2845engine/cache/api
+            C:/tg2845engine/cache/api.stamp
+          key: ${{ steps.engine-cache.outputs.cache-primary-key }}
+      - name: Restore the built calls libraries
+        id: calls-cache
+        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: C:/tg2845/core-xprojects/calls/build/x64
+          key: window-qa-calls-vs2022-v1-${{ runner.arch }}-${{ env.SOURCE_REVISION }}-${{ env.PUBLIC_ENGINE_REVISION }}
+      - name: Build the calls libraries
+        working-directory: ${{ env.SAMPLE_SOURCE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          python -B core-xprojects/calls/calls_windows.py core-xprojects/calls/build --jobs 4 --arch x64
+          if ($LASTEXITCODE -ne 0) {
+            $logs = 'core-xprojects/calls/build/x64/build'
+            if (Test-Path -LiteralPath $logs) {
+              Get-ChildItem -LiteralPath $logs -File -Filter '*.log' |
+                Sort-Object LastWriteTime -Descending | Select-Object -First 2 | ForEach-Object {
+                  Write-Output $_.Name
+                  Get-Content -LiteralPath $_.FullName -Tail 65
+                }
+            }
+            throw 'Windows calls library build failed'
+          }
+      - name: Keep the built calls libraries for retries
+        if: steps.calls-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with:
+          path: C:/tg2845/core-xprojects/calls/build/x64
+          key: ${{ steps.calls-cache.outputs.cache-primary-key }}
+      - name: Package the offline sample client
+        working-directory: ${{ env.SAMPLE_SOURCE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $package = Join-Path $env:RUNNER_TEMP 'Telegram-window-focus-2845'
+          python -B tools/package-app/package.py "$package" --tree packages/TelegramHost --configuration debug
+          if ($LASTEXITCODE -ne 0) { throw 'Windows Debug package build failed' }
+          if (!(Test-Path -LiteralPath "$package.zip")) { throw 'Windows package ZIP is missing' }
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: Telegram-Windows-sample-2845
+          path: ${{ runner.temp }}/Telegram-window-focus-2845.zip
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 3
