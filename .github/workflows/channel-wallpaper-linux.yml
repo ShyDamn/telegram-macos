@@ -43,7 +43,7 @@ jobs:
         run: |
           set -eu
           apt-get update
-          apt-get install -y --no-install-recommends git python3 curl cmake libasound2-dev libssl-dev pkg-config
+          apt-get install -y --no-install-recommends build-essential git python3 curl cmake libasound2-dev libssl-dev pkg-config
           git config --global --add safe.directory "$GITHUB_WORKSPACE"
           git config --global url.https://github.com/.insteadOf git@github.com:
           curl --fail --silent --show-error --proto '=https' --location \
