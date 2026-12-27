@@ -126,6 +126,37 @@ jobs:
           git -C packages/Loom diff --check -- $relative
           if ($LASTEXITCODE -ne 0) { throw 'The notification guard created an invalid diff' }
           git -C packages/Loom diff -- $relative
+      - name: Trace the application key and hit order in the sample only
+        working-directory: ${{ env.SAMPLE_SOURCE }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = 'packages/PlatformServices/Sources/PlatformServices/DesktopWindows.swift'
+          $path = (Resolve-Path -LiteralPath $source).Path
+          $text = [IO.File]::ReadAllText($path)
+          $anchor = '        case .closing: record.isClosing = true'
+          $start = $text.IndexOf($anchor)
+          if ($start -lt 0 -or $start -ne $text.LastIndexOf($anchor)) { throw 'Window tracking changed' }
+          $at = $text.IndexOf('        refresh()', $start)
+          if ($at -lt 0 -or $at - $start -gt 90) { throw 'No refresh after tracking' }
+          $trace = @'
+                  refresh()
+                  guard ProcessInfo.processInfo.environment["TG_QA2845_TRACE"] == "1" else { return }
+                  let shown = all.filter { $0.isVisible && $0.canBecomeKey }
+                  let order = shown.map { String($0.windowNumber) + ($0.isKeyWindow ? "*" : "") }.joined(separator: ",")
+                  var overlapHit = 0
+                  if shown.count == 2 {
+                      let rect = shown[0].frame.intersection(shown[1].frame)
+                      if !rect.isEmpty {
+                          overlapHit = hit(at: CGPoint(x: rect.midX, y: rect.midY))?.windowNumber ?? 0
+                      }
+                  }
+                  let line = "QA2845 \(Date().timeIntervalSince1970) \(change) id=\(window.windowNumber) active=\(around.isActive) order=[\(order)] key=\(key?.windowNumber ?? 0) overlapHit=\(overlapHit)\n"
+                  FileHandle.standardError.write(Data(line.utf8))
+          '@
+          [IO.File]::WriteAllText($path, $text.Remove($at,'        refresh()'.Length).Insert($at,$trace))
+          git diff --check -- $source
+          if ($LASTEXITCODE -ne 0) { throw 'Invalid diagnostic diff' }
+          git diff -- $source
       - name: Restore generated engine sources
         id: engine-cache
         uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
