@@ -6,7 +6,72 @@ on:
 permissions:
   contents: read
 jobs:
+  shell:
+    runs-on: windows-11-arm
+    timeout-minutes: 5
+    steps:
+      - name: Verify two real foreground transitions through the Windows 11 shell
+        shell: powershell
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -ne 'true' -or $env:RUNNER_ENVIRONMENT -ne 'github-hosted') { throw 'Hosted Windows runner required' }
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Output "$($os.Caption) $($os.Version) $env:RUNNER_ARCH"
+          if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000) { throw 'Windows 11 client required' }
+          Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+          using System;
+          using System.Diagnostics;
+          using System.Runtime.InteropServices;
+          using System.Threading;
+          using System.Windows.Forms;
+          public static class DesktopCheck {
+              [StructLayout(LayoutKind.Explicit, Size=40)]
+              struct Input {
+                  [FieldOffset(0)] public int type;
+                  [FieldOffset(8)] public short key;
+                  [FieldOffset(12)] public int flags;
+              }
+              [DllImport("user32")] static extern IntPtr GetShellWindow();
+              [DllImport("user32")] static extern IntPtr GetForegroundWindow();
+              [DllImport("kernel32")] static extern uint WTSGetActiveConsoleSessionId();
+              [DllImport("user32", SetLastError=true)] static extern uint SendInput(uint count, Input[] inputs, int size);
+              static void Wait(Form target) {
+                  var watch = Stopwatch.StartNew();
+                  int stable = 0;
+                  while (watch.ElapsedMilliseconds < 6000) {
+                      Application.DoEvents();
+                      if (GetForegroundWindow() == target.Handle && target.ContainsFocus) {
+                          if (++stable == 12) { Console.WriteLine("foreground=" + target.Text); return; }
+                      } else stable = 0;
+                      Thread.Sleep(25);
+                  }
+                  throw new Exception("Missing foreground " + target.Text);
+              }
+              static void Switch(Form from, Form to) {
+                  if (GetForegroundWindow() != from.Handle) throw new Exception("Unexpected foreground before Alt+Tab");
+                  var keys = new[] { new Input{type=1,key=18},new Input{type=1,key=9},new Input{type=1,key=9,flags=2},new Input{type=1,key=18,flags=2} };
+                  if (SendInput(4, keys, 40) != 4) throw new Exception("Input not accepted");
+                  Wait(to);
+              }
+              public static void Run() {
+                  int session = Process.GetCurrentProcess().SessionId;
+                  uint console = WTSGetActiveConsoleSessionId();
+                  bool shell = GetShellWindow() != IntPtr.Zero;
+                  Console.WriteLine("session={0} console={1} shell={2} interactive={3}",session,console,shell,Environment.UserInteractive);
+                  if (session == 0 || session != console || !shell || !Environment.UserInteractive || IntPtr.Size != 8) throw new Exception("No interactive shell on runner");
+                  using (var a = new Form{Text="A"})
+                  using (var b = new Form{Text="B"}) {
+                      a.Show(); Wait(a);
+                      b.Show(); Wait(b);
+                      Switch(b,a);
+                      Switch(a,b);
+                  }
+              }
+          }
+          '@
+          [DesktopCheck]::Run()
   sample:
+    needs: shell
     runs-on: windows-2022
     timeout-minutes: 160
     env:
