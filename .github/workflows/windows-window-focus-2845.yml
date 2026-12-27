@@ -75,7 +75,7 @@ jobs:
     runs-on: windows-2022
     timeout-minutes: 160
     env:
-      SOURCE_REVISION: ab44bec0dfab8629fde74fb78b22916c82a2bdd9
+      SOURCE_REVISION: 53e1c11782a3e1759fe5d62cab3ef11f16e72ef4
       PUBLIC_ENGINE_REVISION: d97259c9d03100d284a1a1fe1da3428795872cfc
       SAMPLE_SOURCE: C:\tg2845
       TELEGRAM_ENGINE: C:\tg2845engine
@@ -90,16 +90,15 @@ jobs:
           git config --global url.https://github.com/.insteadOf git@github.com:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
-          fetch-depth: 8
+          repository: TelegramMessenger/telegram-macos
+          ref: ${{ env.SOURCE_REVISION }}
+          fetch-depth: 1
           persist-credentials: false
       - name: Resolve pinned public sources
         run: |
           $ErrorActionPreference = 'Stop'
-          $changes = @(git diff --name-only "$env:SOURCE_REVISION" HEAD)
-          if ($LASTEXITCODE -ne 0) { throw 'Expected production revision is not present' }
-          if ($changes.Count -ne 1 -or $changes[0] -ne '.github/workflows/windows-window-focus-2845.yml') {
-            throw 'The build tree differs from upstream outside the verification workflow'
-          }
+          if ((git rev-parse HEAD) -ne $env:SOURCE_REVISION) { throw 'Unexpected upstream source' }
+          if ((git ls-tree HEAD packages/Loom) -notmatch '352b934c7837bc68d828ea7ca05b403dfac044e1') { throw 'Unexpected Loom revision' }
           git worktree add --detach "$env:SAMPLE_SOURCE" HEAD
           if ($LASTEXITCODE -ne 0) { throw 'Cannot prepare the short Windows source path' }
           Set-Location -LiteralPath $env:SAMPLE_SOURCE
@@ -298,3 +297,36 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 3
+  alt-tab:
+    runs-on: windows-11-arm
+    needs: sample
+    timeout-minutes: 16
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/qa2845-shell
+      - name: Compile and test the trace reader
+        run: |
+          & ./.github/qa2845-shell/build-test.ps1
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: Telegram-Windows-sample-2845
+          path: ${{ runner.temp }}/client-2845
+      - name: Test the offline client with Windows shell switching and a native click
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $os = Get-CimInstance Win32_OperatingSystem
+          Write-Output "$($os.Caption) $($os.Version) $env:RUNNER_ARCH"
+          if ($os.ProductType -ne 1 -or [int]$os.BuildNumber -lt 22000) { throw 'Windows 11 client required' }
+          $base = Join-Path $env:RUNNER_TEMP 'client-2845'
+          $zip = Join-Path $base 'Telegram-window-focus-2845.zip'
+          Get-FileHash -LiteralPath $zip -Algorithm SHA256
+          Expand-Archive -LiteralPath $zip -DestinationPath $base
+          $sample = Join-Path $base 'Telegram-window-focus-2845/Telegram.exe'
+          if (!(Test-Path -LiteralPath $sample -PathType Leaf)) { throw 'Missing verification sample' }
+          & ./.github/qa2845-shell/ShellProbe.exe $sample
+          if ($LASTEXITCODE -ne 0) { throw 'See the last verified transition and application trace' }
